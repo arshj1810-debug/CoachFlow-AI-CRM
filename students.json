@@ -1,0 +1,42 @@
+[
+    {
+        "id": "ID001",
+        "name": "Rahul",
+        "course": "JEE",
+        "status": "new lead",
+        "fee_due": 20000,
+        "admission_date": "28-06-2026"
+    },
+    {
+        "id": "ID002",
+        "name": "Preeti",
+        "course": "NEET",
+        "status": "fee pending",
+        "fee_due": 3000,
+        "admission_date": "28-06-2026"
+    },
+    {
+        "id": "ID003",
+        "name": "Aman",
+        "course": "FOUNDATION",
+        "status": "follow-up",
+        "fee_due": 20000,
+        "admission_date": "28-06-2026"
+    },
+    {
+        "id": "ID004",
+        "name": "Aman",
+        "course": "AI",
+        "status": "new lead",
+        "fee_due": 2000,
+        "admission_date": "28-06-2026"
+    },
+    {
+        "id": "STU001",
+        "name": "Priya",
+        "course": "AI",
+        "status": "admission confirmed",
+        "fee_due": 50000,
+        "admission_date": "28-06-2026"
+    }
+]
