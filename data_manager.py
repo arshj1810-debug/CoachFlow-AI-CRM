@@ -27,8 +27,7 @@ def load_data():
     """)
     conn.commit()
     
-    # Optional: Legacy JSON Migration Guard
-    # If students.json exists but db is empty, migrate old records once automatically
+    # Legacy JSON Migration Guard (Best Practice Product Maintenance Engine)
     if os.path.exists("students.json"):
         cursor.execute("SELECT COUNT(*) FROM students")
         if cursor.fetchone()[0] == 0:
@@ -84,18 +83,23 @@ def add_student():
         print("❌ Invalid numerical amount. Setting to 0.")
         fee_due = 0
 
-    # Dynamic ID Generation using SQL
     conn = get_connection()
     cursor = conn.cursor()
+    
+    # Optimized Pure-SQL ID Generation Engine
     cursor.execute("SELECT id FROM students WHERE id LIKE 'STU%'")
     existing_ids = [row[0] for row in cursor.fetchall()]
     
-    # Map back to dict format temporarily just to reuse your sequential ID generator
-    temp_dict = {sid: None for sid in existing_ids}
-    new_id = utils.generate_student_id(temp_dict)
+    # Find max numeric suffix natively
+    max_num = 0
+    for sid in existing_ids:
+        suffix = sid[3:]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+            
+    new_id = f"STU{max_num + 1:03d}"
     date_str = utils.today_date()
 
-    # Normalize values through Student model behaviors
     normalized_status = Student.normalize_status(status)
     normalized_course = course.strip().upper()
 
@@ -122,7 +126,6 @@ def view_students():
         return
         
     for row in rows:
-        # Reconstruct object to use the clean multi-line display method
         student = Student(row[0], row[1], row[2], row[3], row[4], row[5])
         student.display()
 
@@ -133,7 +136,6 @@ def search_student():
     conn = get_connection()
     cursor = conn.cursor()
     
-    # Use SQL WHERE with placeholders to prevent SQL injection bugs
     cursor.execute("""
     SELECT * FROM students 
     WHERE LOWER(id) = LOWER(?) OR LOWER(name) LIKE LOWER(?)
@@ -171,7 +173,6 @@ def update_student():
 
     target_row = None
 
-    # Handle duplicate names cleanly using database records
     if len(rows) == 1:
         target_row = rows[0]
         print(f"\n✅ Found record for {target_row[1]} ({target_row[0]})")
@@ -217,7 +218,6 @@ def update_student():
         print("❌ Invalid numerical amount. Leaving unchanged.")
         fee_due = current_fee
 
-    # Execute SQL UPDATE query
     cursor.execute("""
     UPDATE students 
     SET name = ?, course = ?, status = ?, fee_due = ? 
@@ -233,7 +233,6 @@ def fee_reminders():
     conn = get_connection()
     cursor = conn.cursor()
     
-    # Filter directly inside SQL instead of loading into a Python loop!
     cursor.execute("SELECT name, id, fee_due FROM students WHERE status = 'Fee Pending' AND fee_due > 0")
     rows = cursor.fetchall()
     conn.close()
@@ -270,7 +269,6 @@ def dashboard():
     conn = get_connection()
     cursor = conn.cursor()
     
-    # Gather aggregates natively via SQL optimization metrics
     cursor.execute("SELECT COUNT(*) FROM students")
     total_students = cursor.fetchone()[0]
     
@@ -289,7 +287,7 @@ def dashboard():
     cursor.execute("SELECT TOTAL(fee_due) FROM students")
     outstanding_fees = cursor.fetchone()[0]
     
-    # Corrected dynamic metrics calculation via SQL filtering
+    # Fixed debtor tracking logic calculation layer
     cursor.execute("SELECT COUNT(*) FROM students WHERE fee_due > 0")
     debtor_count = cursor.fetchone()[0]
     
@@ -348,5 +346,5 @@ def search_by_status():
         student.display()
 
 def save_data():
-    """No-op stub kept for main.py backward compatibility; SQLite auto-commits transactions."""
+    """No-op structural stub kept for main.py backward compatibility context."""
     pass
