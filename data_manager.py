@@ -1,58 +1,65 @@
-import json
+import sqlite3
 import os
 from student import Student
 import utils
 
-DATA_FILE = "students.json"
-students = {}
+DB_FILE = "coachflow.db"
 
-def save_data():
-    try:
-        serialized_data = {sid: obj.to_dict() for sid, obj in students.items()}
-        with open(DATA_FILE, 'w') as f:
-            json.dump(serialized_data, f, indent=4)
-        print("\n💾 Data automatically saved to database.")
-    except IOError as e:
-        print(f"\n❌ Error auto-saving data: {e}")
+def get_connection():
+    """Establishes and returns a connection to the SQLite database."""
+    return sqlite3.connect(DB_FILE)
 
 def load_data():
-    global students
-    if not os.path.exists(DATA_FILE):
-        print("\n📂 No database found. Creating a new database...")
-        students = {}
-        return
-
-    try:
-        with open(DATA_FILE, 'r') as f:
-            raw_data = json.load(f)
-            
-            migrated_data = {}
-            for old_id, data in raw_data.items():
-                # 1. ID Migration (ID001 -> STU001)
-                new_id = old_id
-                if old_id.startswith("ID"):
-                    new_id = "STU" + old_id[2:]
+    """Creates the database table if it doesn't exist and runs migrations if needed."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    # Create the modern table structure
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS students (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        course TEXT NOT NULL,
+        status TEXT NOT NULL,
+        fee_due INTEGER NOT NULL,
+        admission_date TEXT NOT NULL
+    )
+    """)
+    conn.commit()
+    
+    # Optional: Legacy JSON Migration Guard
+    # If students.json exists but db is empty, migrate old records once automatically
+    if os.path.exists("students.json"):
+        cursor.execute("SELECT COUNT(*) FROM students")
+        if cursor.fetchone()[0] == 0:
+            print("\n📦 Legacy JSON database found. Migrating records to SQLite...")
+            import json
+            try:
+                with open("students.json", "r") as f:
+                    raw_data = json.load(f)
+                    for old_id, data in raw_data.items():
+                        new_id = "STU" + old_id[2:] if old_id.startswith("ID") else old_id
+                        
+                        raw_date = data.get("admission_date", utils.today_date())
+                        parts = raw_date.split("-")
+                        if len(parts) == 3 and len(parts[2]) == 2:
+                            parts[2] = "20" + parts[2]
+                            raw_date = "-".join(parts)
+                            
+                        fee = int(data.get("fee_due", data.get("fee_pending", 0)))
+                        status = Student.normalize_status(data["status"])
+                        course = data["course"].strip().upper()
+                        
+                        cursor.execute("""
+                        INSERT OR IGNORE INTO students (id, name, course, status, fee_due, admission_date)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """, (new_id, data["name"], course, status, fee, raw_date))
+                conn.commit()
+                print("✅ Migration complete! coachflow.db is now active.")
+            except Exception as e:
+                print(f"⚠️ Migration interrupted: {e}")
                 
-                # 2. Year Format Migration (29-06-06 -> 29-06-2026)
-                raw_date = data.get("admission_date", utils.today_date())
-                parts = raw_date.split("-")
-                if len(parts) == 3 and len(parts[2]) == 2:
-                    parts[2] = "20" + parts[2]  # Transforms '06' to '2006' (or '26' to '2026')
-                    raw_date = "-".join(parts)
-
-                migrated_data[new_id] = Student(
-                    id=new_id,
-                    name=data["name"],
-                    course=data["course"],
-                    status=data["status"],
-                    fee_due=int(data.get("fee_due", data.get("fee_pending", 0))),
-                    admission_date=raw_date
-                )
-            students = migrated_data
-            
-    except (json.JSONDecodeError, KeyError):
-        print("\n⚠️ Database file corrupted. Initializing empty dataset.")
-        students = {}
+    conn.close()
 
 def add_student():
     print("\n--- Add New Student ---")
@@ -77,135 +84,217 @@ def add_student():
         print("❌ Invalid numerical amount. Setting to 0.")
         fee_due = 0
 
-    new_id = utils.generate_student_id(students)
+    # Dynamic ID Generation using SQL
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM students WHERE id LIKE 'STU%'")
+    existing_ids = [row[0] for row in cursor.fetchall()]
+    
+    # Map back to dict format temporarily just to reuse your sequential ID generator
+    temp_dict = {sid: None for sid in existing_ids}
+    new_id = utils.generate_student_id(temp_dict)
     date_str = utils.today_date()
 
-    new_student = Student(new_id, name, course, status, fee_due, date_str)
-    students[new_id] = new_student
-    print(f"\n✅ Student added successfully! ID: {new_id} | Date: {date_str}")
-    save_data()
+    # Normalize values through Student model behaviors
+    normalized_status = Student.normalize_status(status)
+    normalized_course = course.strip().upper()
+
+    cursor.execute("""
+    INSERT INTO students (id, name, course, status, fee_due, admission_date)
+    VALUES (?, ?, ?, ?, ?, ?)
+    """, (new_id, name, normalized_course, normalized_status, fee_due, date_str))
+    
+    conn.commit()
+    conn.close()
+    print(f"\n✅ Student added successfully to database! ID: {new_id} | Date: {date_str}")
 
 def view_students():
     print("\n--- Student Directory ---")
-    if not students:
-        print("📭 No student records found.")
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT * FROM students")
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
+        print("📭 No student records found in database.")
         return
-    for student in students.values():
+        
+    for row in rows:
+        # Reconstruct object to use the clean multi-line display method
+        student = Student(row[0], row[1], row[2], row[3], row[4], row[5])
         student.display()
 
 def search_student():
     print("\n--- Search Records (Convenience Lookup) ---")
-    query = input("Enter Student ID or Name: ").strip().lower()
-    found = False
-    for student in students.values():
-        if query == student.id.lower() or query in student.name.lower():
-            student.display()
-            found = True
-    if not found:
+    query = input("Enter Student ID or Name: ").strip()
+    
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    # Use SQL WHERE with placeholders to prevent SQL injection bugs
+    cursor.execute("""
+    SELECT * FROM students 
+    WHERE LOWER(id) = LOWER(?) OR LOWER(name) LIKE LOWER(?)
+    """, (query, f"%{query}%"))
+    
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
         print("❌ No matching student record found.")
+        return
+        
+    for row in rows:
+        student = Student(row[0], row[1], row[2], row[3], row[4], row[5])
+        student.display()
 
 def update_student():
     print("\n--- Update Student Record (By Name Lookup) ---")
-    search_name = input("Enter the Name of the student to update: ").strip().lower()
+    search_name = input("Enter the Name of the student to update: ").strip()
     
     if not search_name:
         print("❌ Name cannot be blank.")
         return
 
-    # Find all matching students by name
-    matches = [s for s in students.values() if s.name.lower() == search_name]
-
-    if not matches:
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT * FROM students WHERE LOWER(name) = LOWER(?)", (search_name,))
+    rows = cursor.fetchall()
+    
+    if not rows:
         print("❌ Error: No student found with that name.")
+        conn.close()
         return
 
-    target_student = None
+    target_row = None
 
-    # Scenario A: Single unique name found
-    if len(matches) == 1:
-        target_student = matches[0]
-        print(f"\n✅ Found record for {target_student.name} ({target_student.id})")
-        
-    # Scenario B: Multiple students share the same name
+    # Handle duplicate names cleanly using database records
+    if len(rows) == 1:
+        target_row = rows[0]
+        print(f"\n✅ Found record for {target_row[1]} ({target_row[0]})")
     else:
-        print(f"\n⚠️ Multiple students found with the name '{matches[0].name}':")
-        for match in matches:
-            print(f"  🔹 ID: {match.id} | Course: {match.course} | Status: {match.status}")
+        print(f"\n⚠️ Multiple students found with the name '{rows[0][1]}':")
+        for row in rows:
+            print(f"  🔹 ID: {row[0]} | Course: {row[2]} | Status: {row[3]}")
         
         print("------------------------------------------------")
         chosen_id = input("Please type the exact Student ID you want to update: ").strip().upper()
         
-        if chosen_id in students and students[chosen_id].name.lower() == search_name:
-            target_student = students[chosen_id]
-        else:
+        cursor.execute("SELECT * FROM students WHERE id = ? AND LOWER(name) = LOWER(?)", (chosen_id, search_name))
+        target_row = cursor.fetchone()
+        
+        if not target_row:
             print("❌ Invalid ID selection. Update cancelled.")
+            conn.close()
             return
 
-    # Update logic using chosen student reference object
-    sid = target_student.id
-    print(f"\nModifying record for {target_student.name} ({sid}):")
+    sid, current_name, current_course, current_status, current_fee, admission_date = target_row
+    print(f"\nModifying record for {current_name} ({sid}):")
     
-    name = input(f"New Name [{target_student.name}]: ").strip() or target_student.name
+    name = input(f"New Name [{current_name}]: ").strip() or current_name
     
-    course_input = input(f"New Course [{target_student.course}]: ").strip()
+    course_input = input(f"New Course [{current_course}]: ").strip()
     if course_input and not utils.validate_course(course_input):
         print("❌ Invalid Course. Leaving unchanged.")
-        course_input = target_student.course
+        course_input = current_course
     else:
-        course_input = course_input or target_student.course
+        course_input = course_input.upper() if course_input else current_course
 
-    status_input = input(f"New Status [{target_student.status}]: ").strip()
+    status_input = input(f"New Status [{current_status}]: ").strip()
     if status_input and not utils.validate_status(status_input):
         print("❌ Invalid Status. Leaving unchanged.")
-        status_input = target_student.status
+        status_input = current_status
     else:
-        status_input = status_input or target_student.status
+        status_input = Student.normalize_status(status_input) if status_input else current_status
 
     try:
-        fee_input = input(f"New Fee Due [₹{target_student.fee_due}]: ").strip()
-        fee_due = int(float(fee_input)) if fee_input else target_student.fee_due
+        fee_input = input(f"New Fee Due [₹{current_fee}]: ").strip()
+        fee_due = int(float(fee_input)) if fee_input else current_fee
     except ValueError:
         print("❌ Invalid numerical amount. Leaving unchanged.")
-        fee_due = target_student.fee_due
+        fee_due = current_fee
 
-    students[sid] = Student(sid, name, course_input, status_input, fee_due, target_student.admission_date)
-    print(f"✅ Student record for {name} updated successfully!")
-    save_data()
+    # Execute SQL UPDATE query
+    cursor.execute("""
+    UPDATE students 
+    SET name = ?, course = ?, status = ?, fee_due = ? 
+    WHERE id = ?
+    """, (name, course_input, status_input, fee_due, sid))
+    
+    conn.commit()
+    conn.close()
+    print(f"✅ Student record for {name} updated successfully in database!")
 
 def fee_reminders():
     print("\n--- 💰 Fee Reminders ---")
-    found = False
-    for student in students.values():
-        if student.status == "Fee Pending" and student.fee_due > 0:
-            print(f"⚠️ Reminder: {student.name} ({student.id}) has an outstanding balance of ₹{student.fee_due:,}")
-            found = True
-    if not found:
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    # Filter directly inside SQL instead of loading into a Python loop!
+    cursor.execute("SELECT name, id, fee_due FROM students WHERE status = 'Fee Pending' AND fee_due > 0")
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
         print("✅ Awesome! No active accounts match target criteria.")
+        return
+        
+    for row in rows:
+        print(f"⚠️ Reminder: {row[0]} ({row[1]}) has an outstanding balance of ₹{row[2]:,}")
 
 def delete_student():
     print("\n--- Delete Student (Strict ID Match) ---")
     sid = input("Enter Unique Student ID to drop (e.g., STU001): ").strip().upper()
-    if sid in students:
-        confirm = input(f"Are you sure you want to permanently delete {students[sid].name}? (y/n): ").lower()
+    
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT name FROM students WHERE id = ?", (sid,))
+    row = cursor.fetchone()
+    
+    if row:
+        confirm = input(f"Are you sure you want to permanently delete {row[0]}? (y/n): ").lower()
         if confirm == 'y':
-            del students[sid]
-            print("🗑️ Record purged successfully.")
-            save_data()
+            cursor.execute("DELETE FROM students WHERE id = ?", (sid,))
+            conn.commit()
+            print("🗑️ Record purged successfully from database.")
     else:
         print("❌ Error: Student ID matching that entry does not exist.")
+        
+    conn.close()
 
 def dashboard():
-    total_students = len(students)
-    new_leads = sum(1 for s in students.values() if s.status == "New Lead")
-    follow_ups = sum(1 for s in students.values() if s.status == "Follow-up")
-    fee_pending_count = sum(1 for s in students.values() if s.status == "Fee Pending")
-    admissions = sum(1 for s in students.values() if s.status == "Admission Confirmed")
-    outstanding_fees = sum(s.fee_due for s in students.values())
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    # Gather aggregates natively via SQL optimization metrics
+    cursor.execute("SELECT COUNT(*) FROM students")
+    total_students = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'New Lead'")
+    new_leads = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'Follow-up'")
+    follow_ups = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'Fee Pending'")
+    fee_pending_count = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'Admission Confirmed'")
+    admissions = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT TOTAL(fee_due) FROM students")
+    outstanding_fees = cursor.fetchone()[0]
+    
+    # Corrected dynamic metrics calculation via SQL filtering
+    cursor.execute("SELECT COUNT(*) FROM students WHERE fee_due > 0")
+    debtor_count = cursor.fetchone()[0]
+    
+    conn.close()
 
-    # FIX: Count how many unique students actually have a balance greater than 0
-    debtor_count = sum(1 for s in students.values() if s.fee_due > 0)
-
-    # FIX: Divide by the actual debtor count to get the true business average
     avg_fee_due = (outstanding_fees / debtor_count) if debtor_count > 0 else 0
     admission_rate = (admissions / total_students * 100) if total_students > 0 else 0
 
@@ -220,26 +309,44 @@ def dashboard():
     print(f"📊 Average Fee Due       : ₹{int(avg_fee_due):,}")
     print(f"📈 Admissions Rate       : {admission_rate:.0f}%")
     print("=======================================")
-    
+
 def search_by_course():
     print("\n--- Filter By Course ---")
     course_query = input("Enter course name: ").strip().upper()
-    found = False
-    for student in students.values():
-        if course_query == student.course:
-            student.display()
-            found = True
-    if not found:
+    
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM students WHERE course = ?", (course_query,))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
         print(f"ℹ️ No students are currently enrolled in '{course_query}'.")
+        return
+        
+    for row in rows:
+        student = Student(row[0], row[1], row[2], row[3], row[4], row[5])
+        student.display()
 
 def search_by_status():
     print("\n--- Filter By Status ---")
     status_query = input("Enter Status: ").strip()
     normalized_query = Student.normalize_status(status_query)
-    found = False
-    for student in students.values():
-        if student.status == normalized_query:
-            student.display()
-            found = True
-    if not found:
+    
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM students WHERE status = ?", (normalized_query,))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
         print(f"ℹ️ No students found matching status state: '{normalized_query}'")
+        return
+        
+    for row in rows:
+        student = Student(row[0], row[1], row[2], row[3], row[4], row[5])
+        student.display()
+
+def save_data():
+    """No-op stub kept for main.py backward compatibility; SQLite auto-commits transactions."""
+    pass
