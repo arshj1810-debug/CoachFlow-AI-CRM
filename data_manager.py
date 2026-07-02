@@ -10,11 +10,52 @@ def get_connection():
     return sqlite3.connect(DB_FILE)
 
 def load_data():
-    """Creates the database table if it doesn't exist and runs migrations if needed."""
+    """Creates the database table, auto-migrates old schema columns if they exist, and runs JSON migration."""
     conn = get_connection()
     cursor = conn.cursor()
     
-    # Create the modern table structure
+    # --- SCHEMA MIGRATION PATCH ---
+    # Check if the table exists and inspect its columns
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='students'")
+    if cursor.fetchone():
+        cursor.execute("PRAGMA table_info(students)")
+        columns = [col[1] for col in cursor.fetchall()]
+        
+        # If the table uses the old 'student_id' column, we safely migrate it to 'id'
+        if "student_id" in columns and "id" not in columns:
+            print("\n🔄 Legacy database schema detected ('student_id'). Migrating column to 'id'...")
+            try:
+                # SQLite 3.25.0+ supports renaming columns directly
+                cursor.execute("ALTER TABLE students RENAME COLUMN student_id TO id")
+                conn.commit()
+                print("✅ Database schema updated successfully.")
+            except sqlite3.OperationalError:
+                # Fallback for older SQLite versions: Recreate table safely
+                print("⚠️ Direct rename failed. Rebuilding table structure safely...")
+                cursor.execute("SELECT * FROM students")
+                old_rows = cursor.fetchall()
+                
+                cursor.execute("DROP TABLE students")
+                cursor.execute("""
+                CREATE TABLE students (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    course TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    fee_due INTEGER NOT NULL,
+                    admission_date TEXT NOT NULL
+                )
+                """)
+                
+                for row in old_rows:
+                    cursor.execute("""
+                    INSERT INTO students (id, name, course, status, fee_due, admission_date)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, row)
+                conn.commit()
+                print("✅ Database table rebuilt and structured successfully.")
+
+    # Standard safe table initialization
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS students (
         id TEXT PRIMARY KEY,
@@ -27,7 +68,7 @@ def load_data():
     """)
     conn.commit()
     
-    # Legacy JSON Migration Guard (Best Practice Product Maintenance Engine)
+    # Legacy JSON Migration Guard
     if os.path.exists("students.json"):
         cursor.execute("SELECT COUNT(*) FROM students")
         if cursor.fetchone()[0] == 0:
@@ -90,7 +131,6 @@ def add_student():
     cursor.execute("SELECT id FROM students WHERE id LIKE 'STU%'")
     existing_ids = [row[0] for row in cursor.fetchall()]
     
-    # Find max numeric suffix natively
     max_num = 0
     for sid in existing_ids:
         suffix = sid[3:]
@@ -287,7 +327,6 @@ def dashboard():
     cursor.execute("SELECT TOTAL(fee_due) FROM students")
     outstanding_fees = cursor.fetchone()[0]
     
-    # Fixed debtor tracking logic calculation layer
     cursor.execute("SELECT COUNT(*) FROM students WHERE fee_due > 0")
     debtor_count = cursor.fetchone()[0]
     
@@ -346,5 +385,4 @@ def search_by_status():
         student.display()
 
 def save_data():
-    """No-op structural stub kept for main.py backward compatibility context."""
     pass
